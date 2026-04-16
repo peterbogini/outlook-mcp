@@ -17,13 +17,13 @@ const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
 
-// ── Config ──
+// -- Config --
 
 const TOKEN_PATH = path.join(require('os').homedir(), '.outlook-mcp-tokens.json');
 const ENV_PATH = path.join(__dirname, '.env');
 const GRAPH_API = 'https://graph.microsoft.com/v1.0';
 
-// ── Args ──
+// -- Args --
 
 const args = process.argv.slice(2);
 function getArg(name, defaultVal) {
@@ -35,25 +35,35 @@ const hasFlag = (name) => args.includes('--' + name);
 
 const DAYS = parseInt(getArg('days', '14'));
 const COUNT = parseInt(getArg('count', '25'));
-const FOLDER = getArg('folder', 'all'); // inbox, sent, all
+const FOLDER = getArg('folder', 'all');
 const SEARCH = getArg('search', '');
 const JSON_OUTPUT = hasFlag('json');
 
-// ── Env & Token helpers ──
+// -- Env and Token helpers --
 
 function loadEnv() {
-  if (!fs.existsSync(ENV_PATH)) return {};
+  if (!fs.existsSync(ENV_PATH)) {
+    console.error('WARNING: .env file not found at', ENV_PATH);
+    return {};
+  }
   const content = fs.readFileSync(ENV_PATH, 'utf8');
   const vars = {};
   content.split('\n').forEach(line => {
-    const [key, ...val] = line.split('=');
-    if (key && val.length) vars[key.trim()] = val.join('=').trim();
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) return;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx > 0) {
+      vars[trimmed.slice(0, eqIdx).trim()] = trimmed.slice(eqIdx + 1).trim();
+    }
   });
   return vars;
 }
 
 function loadTokens() {
-  if (!fs.existsSync(TOKEN_PATH)) return null;
+  if (!fs.existsSync(TOKEN_PATH)) {
+    console.error('WARNING: Token file not found at', TOKEN_PATH);
+    return null;
+  }
   const raw = JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
   return {
     accessToken: raw.accessToken || raw.access_token || '',
@@ -66,7 +76,7 @@ function saveTokens(tokens) {
   fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokens, null, 2), { mode: 0o600 });
 }
 
-// ── HTTP helper ──
+// -- HTTP helper --
 
 function httpsRequest(url, options, body, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
@@ -96,7 +106,7 @@ function httpsRequest(url, options, body, timeoutMs = 30000) {
   });
 }
 
-// ── Token refresh ──
+// -- Token refresh --
 
 async function refreshAccessToken() {
   const tokens = loadTokens();
@@ -107,9 +117,15 @@ async function refreshAccessToken() {
   const env = loadEnv();
   const clientId = env.MS_CLIENT_ID || env.OUTLOOK_CLIENT_ID;
   const clientSecret = env.MS_CLIENT_SECRET || env.OUTLOOK_CLIENT_SECRET;
+
+  console.error('DEBUG: ENV keys found:', Object.keys(env).join(', '));
+  console.error('DEBUG: clientId present:', !!clientId, 'clientSecret present:', !!clientSecret);
+
   if (!clientId || !clientSecret) {
-    throw new Error('Missing MS_CLIENT_ID / MS_CLIENT_SECRET in .env');
+    throw new Error('Missing MS_CLIENT_ID / MS_CLIENT_SECRET in .env (path: ' + ENV_PATH + ')');
   }
+
+  console.error('Refreshing access token...');
 
   const params = new URLSearchParams({
     client_id: clientId,
@@ -126,8 +142,10 @@ async function refreshAccessToken() {
   );
 
   if (resp.status !== 200) {
-    throw new Error('Token refresh failed: ' + JSON.stringify(resp.data));
+    throw new Error('Token refresh failed (HTTP ' + resp.status + '): ' + JSON.stringify(resp.data));
   }
+
+  console.error('Token refreshed successfully');
 
   const newTokens = {
     accessToken: resp.data.access_token,
@@ -141,33 +159,36 @@ async function refreshAccessToken() {
 async function getAccessToken() {
   const tokens = loadTokens();
   if (!tokens) throw new Error('Not authenticated. Run: npm run auth-server');
-  if (tokens.expiresAt && Date.now() > tokens.expiresAt - 60000) {
+  const isExpired = tokens.expiresAt && Date.now() > tokens.expiresAt - 60000;
+  console.error('DEBUG: Token expired:', isExpired, '(expires:', new Date(tokens.expiresAt).toISOString(), ')');
+  if (isExpired) {
     return await refreshAccessToken();
   }
   return tokens.accessToken;
 }
 
-// ── Graph API with pagination ──
+// -- Graph API with pagination --
 
 async function graphGet(endpoint, params = {}) {
   const token = await getAccessToken();
   const qs = new URLSearchParams(params).toString();
   const url = `${GRAPH_API}${endpoint}${qs ? '?' + qs : ''}`;
+  console.error('DEBUG: GET', endpoint);
   const resp = await httpsRequest(url, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` }
   });
   if (resp.status === 401) {
-    // Try refreshing once
+    console.error('DEBUG: Got 401, refreshing token...');
     const newToken = await refreshAccessToken();
     const retry = await httpsRequest(url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${newToken}` }
     });
-    if (retry.status >= 400) throw new Error(`Graph API error ${retry.status}: ${JSON.stringify(retry.data)}`);
+    if (retry.status >= 400) throw new Error('Graph API error ' + retry.status + ': ' + JSON.stringify(retry.data));
     return retry.data;
   }
-  if (resp.status >= 400) throw new Error(`Graph API error ${resp.status}: ${JSON.stringify(resp.data)}`);
+  if (resp.status >= 400) throw new Error('Graph API error ' + resp.status + ': ' + JSON.stringify(resp.data));
   return resp.data;
 }
 
@@ -190,7 +211,7 @@ async function graphGetPaginated(endpoint, params, maxCount) {
   return allItems.slice(0, maxCount);
 }
 
-// ── Formatters ──
+// -- Formatters --
 
 function formatInboxEmail(email, index) {
   const sender = email.from?.emailAddress || {};
@@ -198,10 +219,10 @@ function formatInboxEmail(email, index) {
   const read = email.isRead ? '      ' : '[NEW] ';
   const preview = (email.bodyPreview || '').replace(/\s+/g, ' ').slice(0, 120);
   return [
-    `  ${String(index + 1).padStart(2)}. ${read}${date}`,
-    `      From: ${sender.name || 'Unknown'} <${sender.address || '?'}>`,
-    `      Subject: ${email.subject || '(no subject)'}`,
-    `      Preview: ${preview}`,
+    '  ' + String(index + 1).padStart(2) + '. ' + read + date,
+    '      From: ' + (sender.name || 'Unknown') + ' <' + (sender.address || '?') + '>',
+    '      Subject: ' + (email.subject || '(no subject)'),
+    '      Preview: ' + preview,
     ''
   ].join('\n');
 }
@@ -211,15 +232,15 @@ function formatSentEmail(email, index) {
   const date = new Date(email.sentDateTime).toLocaleString();
   const preview = (email.bodyPreview || '').replace(/\s+/g, ' ').slice(0, 120);
   return [
-    `  ${String(index + 1).padStart(2)}. ${date}`,
-    `      To: ${to || 'Unknown'}`,
-    `      Subject: ${email.subject || '(no subject)'}`,
-    `      Preview: ${preview}`,
+    '  ' + String(index + 1).padStart(2) + '. ' + date,
+    '      To: ' + (to || 'Unknown'),
+    '      Subject: ' + (email.subject || '(no subject)'),
+    '      Preview: ' + preview,
     ''
   ].join('\n');
 }
 
-// ── Main scan ──
+// -- Main scan --
 
 async function scanInbox() {
   const since = new Date(Date.now() - DAYS * 86400000).toISOString();
@@ -228,13 +249,13 @@ async function scanInbox() {
   let params;
   if (SEARCH) {
     params = {
-      '$search': `"${SEARCH}"`,
+      '$search': '"' + SEARCH + '"',
       '$select': select,
       '$top': String(Math.min(COUNT, 50))
     };
   } else {
     params = {
-      '$filter': `receivedDateTime ge ${since}`,
+      '$filter': 'receivedDateTime ge ' + since,
       '$select': select,
       '$top': String(Math.min(COUNT, 50)),
       '$orderby': 'receivedDateTime desc'
@@ -250,7 +271,7 @@ async function scanSent() {
   const select = 'id,subject,toRecipients,ccRecipients,sentDateTime,bodyPreview,conversationId';
 
   const params = {
-    '$filter': `sentDateTime ge ${since}`,
+    '$filter': 'sentDateTime ge ' + since,
     '$select': select,
     '$top': String(Math.min(COUNT, 50)),
     '$orderby': 'sentDateTime desc'
@@ -260,7 +281,7 @@ async function scanSent() {
   return emails;
 }
 
-// ── Run ──
+// -- Run --
 
 async function main() {
   try {
@@ -268,12 +289,14 @@ async function main() {
 
     if (FOLDER === 'all' || FOLDER === 'inbox') {
       if (!JSON_OUTPUT) {
-        console.log('\n  ╔═════════════════���════════════════════════╗');
-        console.log('  ║   OUTLOOK INBOX SCAN                     ║');
-        console.log(`  ║   Last ${DAYS} days · Up to ${COUNT} emails         ║`);
-        console.log('  ╚══��══════════════════��════════════════════╝\n');
-        if (SEARCH) console.log(`  Search: "${SEARCH}"\n`);
-        console.log('  ── INBOX ───────────��──────────────────────\n');
+        console.log('');
+        console.log('  ==========================================');
+        console.log('   OUTLOOK INBOX SCAN');
+        console.log('   Last ' + DAYS + ' days - Up to ' + COUNT + ' emails');
+        console.log('  ==========================================');
+        console.log('');
+        if (SEARCH) console.log('  Search: "' + SEARCH + '"\n');
+        console.log('  -- INBOX ---------------------------------\n');
       }
 
       const inbox = await scanInbox();
@@ -283,7 +306,7 @@ async function main() {
         if (inbox.length === 0) {
           console.log('  No emails found.\n');
         } else {
-          console.log(`  Found ${inbox.length} emails:\n`);
+          console.log('  Found ' + inbox.length + ' emails:\n');
           inbox.forEach((e, i) => console.log(formatInboxEmail(e, i)));
         }
       }
@@ -291,7 +314,7 @@ async function main() {
 
     if ((FOLDER === 'all' || FOLDER === 'sent') && !SEARCH) {
       if (!JSON_OUTPUT) {
-        console.log('  ── SENT ITEMS ─────────────────────────────\n');
+        console.log('  -- SENT ITEMS ----------------------------\n');
       }
 
       const sent = await scanSent();
@@ -301,7 +324,7 @@ async function main() {
         if (sent.length === 0) {
           console.log('  No sent emails found.\n');
         } else {
-          console.log(`  Found ${sent.length} sent emails:\n`);
+          console.log('  Found ' + sent.length + ' sent emails:\n');
           sent.forEach((e, i) => console.log(formatSentEmail(e, i)));
         }
       }
@@ -311,22 +334,22 @@ async function main() {
       console.log(JSON.stringify(results, null, 2));
     } else {
       const total = results.inbox.length + results.sent.length;
-      console.log('  ══════════════════════════════════════════');
-      console.log(`  Scan complete: ${results.inbox.length} inbox + ${results.sent.length} sent = ${total} total`);
-      console.log('  ═════════════════════��════════════════════\n');
+      console.log('  ==========================================');
+      console.log('  Scan complete: ' + results.inbox.length + ' inbox + ' + results.sent.length + ' sent = ' + total + ' total');
+      console.log('  ==========================================\n');
     }
 
     return results;
   } catch (err) {
     console.error('\n  ERROR:', err.message);
+    console.log('\n  ERROR: ' + err.message);
     if (err.message.includes('refresh')) {
-      console.error('  → Re-authenticate: cd ~/outlook-mcp && npm run auth-server');
+      console.error('  -> Re-authenticate: cd ~/outlook-mcp && npm run auth-server');
     }
     process.exit(1);
   }
 }
 
-// Allow both CLI and require() usage
 if (require.main === module) {
   main();
 } else {
