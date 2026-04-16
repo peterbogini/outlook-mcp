@@ -28,6 +28,10 @@ on:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    env:
+      MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+      MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+      MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,34 +43,27 @@ jobs:
 
       - name: Create .env
         run: |
-          cat > .env <<EOF
-          MS_CLIENT_ID=${{ secrets.MS_CLIENT_ID }}
-          MS_CLIENT_SECRET=${{ secrets.MS_CLIENT_SECRET }}
-          MS_TENANT_ID=${{ secrets.MS_TENANT_ID }}
-          EOF
+          printf 'MS_CLIENT_ID=%s\nMS_CLIENT_SECRET=%s\nMS_TENANT_ID=%s\n' "$MS_CLIENT_ID" "$MS_CLIENT_SECRET" "$MS_TENANT_ID" > .env
+          echo ".env created ($(wc -l < .env) lines)"
 
       - name: Load tokens
+        env:
+          OUTLOOK_TOKENS: ${{ secrets.OUTLOOK_TOKENS }}
         run: |
-          echo '${{ secrets.OUTLOOK_TOKENS }}' > ~/.outlook-mcp-tokens.json
+          printf '%s' "$OUTLOOK_TOKENS" > ~/.outlook-mcp-tokens.json
           chmod 600 ~/.outlook-mcp-tokens.json
+          node -e "const t=JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.outlook-mcp-tokens.json','utf8')); console.log('Token loaded, expires:', new Date(t.expiresAt).toISOString())"
 
       - name: Scan Outlook
         id: scan
         run: |
           ARGS="--days ${{ inputs.days }} --count ${{ inputs.count }} --folder ${{ inputs.folder }}"
-          if [ -n "${{ inputs.search }}" ]; then
-            ARGS="$ARGS --search \"${{ inputs.search }}\""
+          SEARCH_TERM="${{ inputs.search }}"
+          if [ -n "$SEARCH_TERM" ]; then
+            ARGS="$ARGS --search $SEARCH_TERM"
           fi
           echo "Running: node scan-inbox.js $ARGS"
-          eval "node scan-inbox.js $ARGS" | tee scan-output.txt
-
-      - name: Save refreshed tokens
-        if: always()
-        run: |
-          if [ -f ~/.outlook-mcp-tokens.json ]; then
-            echo "::notice::Tokens were refreshed during scan. Update the OUTLOOK_TOKENS secret with the new value if needed."
-            echo "Token expiry: $(node -e "const t=JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.outlook-mcp-tokens.json','utf8')); console.log(new Date(t.expiresAt).toISOString())")"
-          fi
+          node scan-inbox.js $ARGS | tee scan-output.txt
 
       - name: Post results to summary
         if: always()
@@ -75,13 +72,14 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Date:** $(date -u '+%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
           echo "**Folder:** ${{ inputs.folder }} | **Days:** ${{ inputs.days }} | **Count:** ${{ inputs.count }}" >> $GITHUB_STEP_SUMMARY
-          if [ -n "${{ inputs.search }}" ]; then
-            echo "**Search:** ${{ inputs.search }}" >> $GITHUB_STEP_SUMMARY
-          fi
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          cat scan-output.txt >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
+          if [ -f scan-output.txt ]; then
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            cat scan-output.txt >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+          else
+            echo "No scan output produced." >> $GITHUB_STEP_SUMMARY
+          fi
 
       - name: Upload scan as artifact
         if: always()
@@ -90,3 +88,4 @@ jobs:
           name: scan-results-${{ github.run_number }}
           path: scan-output.txt
           retention-days: 30
+          if-no-files-found: ignore
