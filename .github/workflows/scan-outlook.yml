@@ -44,7 +44,9 @@ jobs:
       - name: Create .env
         run: |
           printf 'MS_CLIENT_ID=%s\nMS_CLIENT_SECRET=%s\nMS_TENANT_ID=%s\n' "$MS_CLIENT_ID" "$MS_CLIENT_SECRET" "$MS_TENANT_ID" > .env
-          echo ".env created ($(wc -l < .env) lines)"
+          echo "=== .env created ==="
+          wc -l .env
+          cat .env | sed 's/=.*/=***/'
 
       - name: Load tokens
         env:
@@ -52,7 +54,8 @@ jobs:
         run: |
           printf '%s' "$OUTLOOK_TOKENS" > ~/.outlook-mcp-tokens.json
           chmod 600 ~/.outlook-mcp-tokens.json
-          node -e "const t=JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.outlook-mcp-tokens.json','utf8')); console.log('Token loaded, expires:', new Date(t.expiresAt).toISOString())"
+          echo "=== Token file created ==="
+          node -e "const t=JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.outlook-mcp-tokens.json','utf8')); console.log('Keys:', Object.keys(t).join(', ')); console.log('Expires:', new Date(t.expiresAt).toISOString()); console.log('Has refresh:', !!t.refreshToken)"
 
       - name: Scan Outlook
         id: scan
@@ -63,7 +66,7 @@ jobs:
             ARGS="$ARGS --search $SEARCH_TERM"
           fi
           echo "Running: node scan-inbox.js $ARGS"
-          node scan-inbox.js $ARGS | tee scan-output.txt
+          node scan-inbox.js $ARGS 2>&1 | tee scan-output.txt
 
       - name: Post results to summary
         if: always()
@@ -73,7 +76,7 @@ jobs:
           echo "**Date:** $(date -u '+%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
           echo "**Folder:** ${{ inputs.folder }} | **Days:** ${{ inputs.days }} | **Count:** ${{ inputs.count }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          if [ -f scan-output.txt ]; then
+          if [ -f scan-output.txt ] && [ -s scan-output.txt ]; then
             echo '```' >> $GITHUB_STEP_SUMMARY
             cat scan-output.txt >> $GITHUB_STEP_SUMMARY
             echo '```' >> $GITHUB_STEP_SUMMARY
