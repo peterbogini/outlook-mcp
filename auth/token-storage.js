@@ -27,6 +27,19 @@ class TokenStorage {
     this._loadPromise = null;
     this._refreshPromise = null;
 
+    // Support preloaded tokens from environment variable (for cloud/headless use)
+    // Set MS_PRELOADED_TOKENS to a base64-encoded JSON string of your token file
+    // Generate with: cat ~/.outlook-mcp-tokens.json | base64 | tr -d '\n'
+    const preloadedTokens = process.env.MS_PRELOADED_TOKENS;
+    if (preloadedTokens) {
+      try {
+        this.tokens = JSON.parse(Buffer.from(preloadedTokens, 'base64').toString('utf8'));
+        console.log('Tokens preloaded from MS_PRELOADED_TOKENS environment variable.');
+      } catch (e) {
+        console.error('Failed to parse MS_PRELOADED_TOKENS:', e.message);
+      }
+    }
+
     if (!this.config.clientId || !this.config.clientSecret) {
       console.warn("TokenStorage: Client ID or Secret is not configured (checked MS_CLIENT_ID/OUTLOOK_CLIENT_ID). Token refresh will fail.");
     }
@@ -181,6 +194,19 @@ class TokenStorage {
                     reject(e);
                 } finally {
                     this._refreshPromise = null; // Clear promise after completion
+
+    // Support preloaded tokens from environment variable (for cloud/headless use)
+    // Set MS_PRELOADED_TOKENS to a base64-encoded JSON string of your token file
+    // Generate with: cat ~/.outlook-mcp-tokens.json | base64 | tr -d '\n'
+    const preloadedTokens = process.env.MS_PRELOADED_TOKENS;
+    if (preloadedTokens) {
+      try {
+        this.tokens = JSON.parse(Buffer.from(preloadedTokens, 'base64').toString('utf8'));
+        console.log('Tokens preloaded from MS_PRELOADED_TOKENS environment variable.');
+      } catch (e) {
+        console.error('Failed to parse MS_PRELOADED_TOKENS:', e.message);
+      }
+    }
                 }
             });
         });
@@ -188,6 +214,19 @@ class TokenStorage {
             console.error('HTTP error during token refresh:', error);
             reject(error);
             this._refreshPromise = null; // Clear promise on error
+
+    // Support preloaded tokens from environment variable (for cloud/headless use)
+    // Set MS_PRELOADED_TOKENS to a base64-encoded JSON string of your token file
+    // Generate with: cat ~/.outlook-mcp-tokens.json | base64 | tr -d '\n'
+    const preloadedTokens = process.env.MS_PRELOADED_TOKENS;
+    if (preloadedTokens) {
+      try {
+        this.tokens = JSON.parse(Buffer.from(preloadedTokens, 'base64').toString('utf8'));
+        console.log('Tokens preloaded from MS_PRELOADED_TOKENS environment variable.');
+      } catch (e) {
+        console.error('Failed to parse MS_PRELOADED_TOKENS:', e.message);
+      }
+    }
         });
         req.write(postData);
         req.end();
