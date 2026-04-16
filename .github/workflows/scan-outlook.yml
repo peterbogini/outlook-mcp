@@ -1,0 +1,92 @@
+name: Scan Outlook Inbox/Outbox
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Number of days to scan back'
+        required: false
+        default: '14'
+      count:
+        description: 'Max emails per folder'
+        required: false
+        default: '25'
+      folder:
+        description: 'Which folder to scan'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - inbox
+          - sent
+      search:
+        description: 'Search keyword (optional)'
+        required: false
+        default: ''
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Create .env
+        run: |
+          cat > .env << 'ENVEOF'
+          MS_CLIENT_ID=${{ secrets.MS_CLIENT_ID }}
+          MS_CLIENT_SECRET=${{ secrets.MS_CLIENT_SECRET }}
+          MS_TENANT_ID=${{ secrets.MS_TENANT_ID }}
+          ENVEOF
+
+      - name: Load tokens
+        run: |
+          echo '${{ secrets.OUTLOOK_TOKENS }}' > ~/.outlook-mcp-tokens.json
+          chmod 600 ~/.outlook-mcp-tokens.json
+
+      - name: Scan Outlook
+        id: scan
+        run: |
+          ARGS="--days ${{ inputs.days }} --count ${{ inputs.count }} --folder ${{ inputs.folder }}"
+          if [ -n "${{ inputs.search }}" ]; then
+            ARGS="$ARGS --search \"${{ inputs.search }}\""
+          fi
+          echo "Running: node scan-inbox.js $ARGS"
+          eval "node scan-inbox.js $ARGS" | tee scan-output.txt
+
+      - name: Save refreshed tokens
+        if: always()
+        run: |
+          if [ -f ~/.outlook-mcp-tokens.json ]; then
+            echo "::notice::Tokens were refreshed during scan. Update the OUTLOOK_TOKENS secret with the new value if needed."
+            echo "Token expiry: $(node -e "const t=JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.outlook-mcp-tokens.json','utf8')); console.log(new Date(t.expiresAt).toISOString())")"
+          fi
+
+      - name: Post results to summary
+        if: always()
+        run: |
+          echo "## Outlook Scan Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Date:** $(date -u '+%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
+          echo "**Folder:** ${{ inputs.folder }} | **Days:** ${{ inputs.days }} | **Count:** ${{ inputs.count }}" >> $GITHUB_STEP_SUMMARY
+          if [ -n "${{ inputs.search }}" ]; then
+            echo "**Search:** ${{ inputs.search }}" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          cat scan-output.txt >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload scan as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-results-${{ github.run_number }}
+          path: scan-output.txt
+          retention-days: 30
